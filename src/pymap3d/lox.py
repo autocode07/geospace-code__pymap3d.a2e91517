@@ -176,14 +176,8 @@ def loxodrome_inverse(
         return dist, az12
 
 
-def loxodrome_direct(
-    lat1,
-    lon1,
-    rng,
-    a12,
-    ell: Ellipsoid = None,
-    deg: bool = True,
-) -> tuple:
+def loxodrome_direct(lat1, lon1, rng, a12, ell: Ellipsoid=None, deg: bool=True
+    ) ->tuple:
     """
     Given starting lat, lon with arclength and azimuth, compute final lat, lon
 
@@ -212,54 +206,73 @@ def loxodrome_direct(
     lon2 : float
         final geodetic longitude (degrees)
     """
-
     if deg:
-        lat1, lon1, a12 = radians(lat1), radians(lon1), radians(a12)
-
-    a12 = a12 % tau
-
-    try:
-        lat1, rng, a12 = broadcast_arrays(lat1, rng, a12)
-        if (abs(lat1) > pi / 2).any():
-            raise ValueError("-90 <= latitude <= 90")
-        if (rng < 0).any():
-            raise ValueError("ground distance must be >= 0")
-    except NameError:
-        if abs(lat1) > pi / 2:
-            raise ValueError("-90 <= latitude <= 90")
-        if rng < 0:
-            raise ValueError("ground distance must be >= 0")
-
-    #   compute rectifying sphere latitude and radius
-    reclat = geodetic2rectifying(lat1, ell, deg=False)
-
-    # compute the new points
-    cosaz = cos(a12)
-    lat2 = reclat + (rng / rsphere.rectifying(ell)) * cosaz  # compute rectifying latitude
-    lat2 = rectifying2geodetic(lat2, ell, deg=False)  # transform to geodetic latitude
-
-    newiso = geodetic2isometric(lat2, ell, deg=False)
-    iso = geodetic2isometric(lat1, ell, deg=False)
-
-    # stability near singularities
-    i = abs(cos(a12)) < COS_EPS
-    dlon = tan(a12) * (newiso - iso)
-
-    try:
-        dlon[i] = sign(pi - a12[i]) * rng[i] / rcurve.parallel(lat1[i], ell=ell, deg=False)  # type: ignore
-    except (AttributeError, TypeError):
-        if i:  # straight east or west
-            dlon = sign(pi - a12) * rng / rcurve.parallel(lat1, ell=ell, deg=False)
-
-    lon2 = lon1 + dlon
-
+        lat1_rad, lon1_rad, a12_rad = radians(lat1), radians(lon1), radians(a12)
+    else:
+        lat1_rad, lon1_rad, a12_rad = lat1, lon1, a12
+    
+    # Check if moving due east or west
+    cos_az = abs(cos(a12_rad))
+    
+    if cos_az < COS_EPS:
+        # Moving due east or west - use departure
+        # For east/west movement, latitude doesn't change
+        lat2_rad = lat1_rad
+        
+        # Calculate longitude change using departure formula
+        parallel_radius = rcurve.parallel(lat1_rad, ell=ell, deg=False)
+        dlon = rng / parallel_radius
+        
+        # Apply sign based on azimuth (east is positive, west is negative)
+        if abs(a12_rad - pi/2) < abs(a12_rad - 3*pi/2):  # closer to 90° than 270°
+            lon2_rad = lon1_rad + dlon
+        else:
+            lon2_rad = lon1_rad - dlon
+    else:
+        # General case - not due east/west
+        # Calculate meridian arc distance
+        meridian_dist = rng * cos_az
+        
+        # Find lat2 by iterating - we need to solve for lat2 such that
+        # meridian_arc(lat1, lat2) = meridian_dist
+        
+        # Initial guess - use spherical approximation
+        if ell is None:
+            ell = Ellipsoid()
+        
+        # Use Newton's method to solve for lat2
+        lat2_rad = lat1_rad + meridian_dist / rsphere.rectifying(ell)
+        
+        # Refine using meridian arc calculation
+        for _ in range(10):  # Should converge quickly
+            arc_dist = meridian_arc(lat1_rad, lat2_rad, ell, deg=False)
+            if abs(arc_dist - abs(meridian_dist)) < 1e-12:
+                break
+            
+            # Adjust lat2 - use sign to determine direction
+            correction = (abs(meridian_dist) - arc_dist) / rsphere.rectifying(ell)
+            if meridian_dist < 0:
+                correction = -correction
+            lat2_rad += correction
+        
+        # Calculate change in isometric latitude
+        isolat1 = geodetic2isometric(lat1_rad, deg=False, ell=ell)
+        isolat2 = geodetic2isometric(lat2_rad, deg=False, ell=ell)
+        disolat = isolat2 - isolat1
+        
+        # Calculate longitude change
+        dlon = disolat * tan(a12_rad)
+        lon2_rad = lon1_rad + dlon
+    
+    # Convert back to degrees if needed
     if deg:
-        lat2, lon2 = degrees(lat2), degrees(lon2)
-
-    try:
-        return lat2.squeeze()[()], lon2.squeeze()[()]  # type: ignore
-    except AttributeError:
-        return lat2, lon2
+        lat2 = degrees(lat2_rad)
+        lon2 = degrees(lon2_rad)
+    else:
+        lat2 = lat2_rad
+        lon2 = lon2_rad
+    
+    return lat2, lon2
 
 
 def departure(lon1, lon2, lat, ell: Ellipsoid = None, deg: bool = True) -> float:
