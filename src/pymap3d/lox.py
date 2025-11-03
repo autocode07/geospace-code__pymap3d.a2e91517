@@ -256,11 +256,6 @@ def loxodrome_direct(
     if deg:
         lat2, lon2 = degrees(lat2), degrees(lon2)
 
-    try:
-        return lat2.squeeze()[()], lon2.squeeze()[()]  # type: ignore
-    except AttributeError:
-        return lat2, lon2
-
 
 def departure(lon1, lon2, lat, ell: Ellipsoid = None, deg: bool = True) -> float:
     """
